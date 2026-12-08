@@ -24,8 +24,35 @@ def depth_metrics(pred, gt, median_scaling=True, min_depth=MIN_DEPTH, max_depth=
     scale (1.0 when median_scaling is False) and pixels (number of valid pixels).
     Raises ValueError for shape mismatch, no valid pixel, or non-finite pred on a valid pixel.
     """
-    # TODO 3: write your code here (see README).
-    raise NotImplementedError("TODO 3")
+    pred = np.asarray(pred, dtype=float)
+    gt = np.asarray(gt, dtype=float)
+    if pred.shape != gt.shape:
+        raise ValueError(f"shape mismatch: pred {pred.shape} vs gt {gt.shape}")
+    mask = valid_mask(gt, min_depth, max_depth)
+    if not np.any(mask):
+        raise ValueError("no valid ground-truth pixel")
+    p = pred[mask]
+    if not np.all(np.isfinite(p)):
+        raise ValueError("non-finite prediction on a valid pixel")
+    g = gt[mask]
+    p = np.clip(p, min_depth, None)
+    if median_scaling:
+        scale = float(np.median(g) / np.median(p))
+        p = p * scale
+    else:
+        scale = 1.0
+    p = np.clip(p, min_depth, max_depth)
+    ratio = np.maximum(p / g, g / p)
+    return {
+        "abs_rel": float(np.mean(np.abs(p - g) / g)),
+        "sq_rel": float(np.mean(((p - g) ** 2) / g)),
+        "rmse": float(np.sqrt(np.mean((p - g) ** 2))),
+        "delta1": float(np.mean(ratio < 1.25)),
+        "delta2": float(np.mean(ratio < 1.25 ** 2)),
+        "delta3": float(np.mean(ratio < 1.25 ** 3)),
+        "scale": scale,
+        "pixels": int(g.size),
+    }
 
 
 def fit_scale_shift(pred, gt, space="depth", min_depth=MIN_DEPTH, max_depth=MAX_DEPTH):
@@ -39,8 +66,36 @@ def fit_scale_shift(pred, gt, space="depth", min_depth=MIN_DEPTH, max_depth=MAX_
     Returns (aligned, s, t). If pred is constant on valid pixels, s = 1 and t = mean(target - pred).
     Raises ValueError for an unknown space or no valid pixel.
     """
-    # TODO 4: write your code here (see README).
-    raise NotImplementedError("TODO 4")
+    if space not in ("depth", "disparity"):
+        raise ValueError(f"unknown space: {space}")
+    pred = np.asarray(pred, dtype=float)
+    gt = np.asarray(gt, dtype=float)
+    if pred.shape != gt.shape:
+        raise ValueError(f"shape mismatch: pred {pred.shape} vs gt {gt.shape}")
+    mask = valid_mask(gt, min_depth, max_depth)
+    if not np.any(mask):
+        raise ValueError("no valid ground-truth pixel")
+    p = pred[mask]
+    if not np.all(np.isfinite(p)):
+        raise ValueError("non-finite prediction on a valid pixel")
+    g = gt[mask]
+    target = g if space == "depth" else 1.0 / g
+    p_mean = float(np.mean(p))
+    t_mean = float(np.mean(target))
+    dp = p - p_mean
+    denom = float(np.dot(dp, dp))
+    if np.allclose(p, p_mean, rtol=0.0, atol=1e-12) or denom == 0.0:
+        s = 1.0
+        t = float(np.mean(target - p))
+    else:
+        s = float(np.dot(dp, target - t_mean) / denom)
+        t = float(t_mean - s * p_mean)
+    if space == "depth":
+        aligned = np.clip(s * pred + t, min_depth, max_depth)
+    else:
+        disp = np.clip(s * pred + t, 1.0 / max_depth, 1.0 / min_depth)
+        aligned = 1.0 / disp
+    return aligned, s, t
 
 
 def evaluate_all(pred, gt, kind):
@@ -73,5 +128,19 @@ def xyz_error(pred, gt, K, min_depth=MIN_DEPTH, max_depth=MAX_DEPTH):
     finite. Returns {"xyz_median_m", "xyz_p95_m", "pixels"}; raises ValueError for a shape
     mismatch or when no pixel can be scored.
     """
-    # TODO 8: write your code here (see README).
-    raise NotImplementedError("TODO 8")
+    pred = np.asarray(pred, dtype=float)
+    gt = np.asarray(gt, dtype=float)
+    K = np.asarray(K, dtype=float)
+    if pred.shape != gt.shape:
+        raise ValueError(f"shape mismatch: pred {pred.shape} vs gt {gt.shape}")
+    mask = valid_mask(gt, min_depth, max_depth) & np.isfinite(pred)
+    if not np.any(mask):
+        raise ValueError("no valid pixel to score")
+    v, u = np.nonzero(mask)
+    ray_norm = np.sqrt(((u - K[0, 2]) / K[0, 0]) ** 2 + ((v - K[1, 2]) / K[1, 1]) ** 2 + 1.0)
+    err = np.abs(pred[v, u] - gt[v, u]) * ray_norm
+    return {
+        "xyz_median_m": float(np.median(err)),
+        "xyz_p95_m": float(np.percentile(err, 95)),
+        "pixels": int(err.size),
+    }

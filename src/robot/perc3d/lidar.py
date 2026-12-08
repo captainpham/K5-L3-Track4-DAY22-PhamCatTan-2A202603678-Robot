@@ -23,8 +23,60 @@ def ground_plane(points, seed=0, threshold=0.15, iterations=100, max_tilt=0.35):
     Returns (plane [nx, ny, nz, d], ground_mask (N,) bool).
     Raises ValueError for < 3 finite points, bad settings, or when no valid plane was found.
     """
-    # TODO 5: write your code here (see README).
-    raise NotImplementedError("TODO 5")
+    points = np.asarray(points, dtype=float)
+    if points.ndim != 2 or points.shape[1] < 3:
+        raise ValueError("points must have shape (N, >=3)")
+    if threshold <= 0 or iterations < 1 or max_tilt < 0 or max_tilt >= np.pi / 2:
+        raise ValueError("invalid RANSAC settings")
+    xyz = points[:, :3]
+    finite = np.all(np.isfinite(xyz), axis=1)
+    valid_idx = np.nonzero(finite)[0]
+    if len(valid_idx) < 3:
+        raise ValueError("need at least 3 finite points")
+    valid_xyz = xyz[valid_idx]
+    rng = np.random.default_rng(seed)
+    min_nz = float(np.cos(max_tilt))
+    best_count = -1
+    best_plane = None
+    best_inliers = None
+    n_pts = len(valid_xyz)
+    for _ in range(iterations):
+        sample = valid_xyz[rng.choice(n_pts, size=3, replace=False)]
+        n = np.cross(sample[1] - sample[0], sample[2] - sample[0])
+        norm = float(np.linalg.norm(n))
+        if norm < 1e-12:
+            continue
+        n = n / norm
+        if n[2] < 0:
+            n = -n
+        if n[2] < min_nz:
+            continue
+        d = -float(np.dot(n, sample[0]))
+        inliers = np.abs(valid_xyz @ n + d) <= threshold
+        count = int(inliers.sum())
+        if count > best_count:
+            best_count = count
+            best_plane = np.array([n[0], n[1], n[2], d], dtype=float)
+            best_inliers = inliers
+    if best_plane is None:
+        raise ValueError("no valid ground plane found")
+    inlier_pts = valid_xyz[best_inliers]
+    if len(inlier_pts) >= 3:
+        mean = inlier_pts.mean(axis=0)
+        _, _, vt = np.linalg.svd(inlier_pts - mean, full_matrices=False)
+        n_ref = vt[-1]
+        norm_ref = float(np.linalg.norm(n_ref))
+        if norm_ref > 0:
+            n_ref = n_ref / norm_ref
+            if n_ref[2] < 0:
+                n_ref = -n_ref
+            if n_ref[2] >= min_nz:
+                d_ref = -float(np.dot(n_ref, mean))
+                best_plane = np.array([n_ref[0], n_ref[1], n_ref[2], d_ref], dtype=float)
+                best_inliers = np.abs(valid_xyz @ n_ref + d_ref) <= threshold
+    ground_mask = np.zeros(len(points), dtype=bool)
+    ground_mask[valid_idx] = best_inliers
+    return best_plane, ground_mask
 
 
 def dbscan(points, eps=0.6, min_points=5):
@@ -76,8 +128,22 @@ def cluster_boxes(points, labels):
     box = [centre_x, centre_y, centre_z, hi_x - lo_x, hi_y - lo_y, hi_z - lo_z, 0.0].
     Boxes are ordered by increasing label; returns a list of 7-float lists.
     """
-    # TODO 6: write your code here (see README).
-    raise NotImplementedError("TODO 6")
+    points = np.asarray(points, dtype=float).reshape(-1, 3)
+    labels = np.asarray(labels, dtype=int)
+    boxes = []
+    for lbl in np.unique(labels):
+        if lbl == -1:
+            continue
+        pts = points[labels == lbl]
+        lo = pts.min(axis=0)
+        hi = pts.max(axis=0)
+        centre = (lo + hi) / 2.0
+        size = hi - lo
+        boxes.append([
+            float(centre[0]), float(centre[1]), float(centre[2]),
+            float(size[0]), float(size[1]), float(size[2]), 0.0,
+        ])
+    return boxes
 
 
 def match(scores, threshold):
@@ -147,8 +213,27 @@ def evaluate_boxes(pred, truth, iou_threshold=0.3):
     precision = tp / n_pred (0.0 if no prediction), recall = tp / n_truth (0.0 if no truth).
     Returns dict tp, fp, fn, precision, recall, mean_iou (mean IoU of matched pairs, 0.0 if none).
     """
-    # TODO 7: write your code here (see README).
-    raise NotImplementedError("TODO 7")
+    n_truth = len(truth)
+    n_pred = len(pred)
+    scores = np.zeros((n_truth, n_pred), dtype=float)
+    for i, t_box in enumerate(truth):
+        for j, p_box in enumerate(pred):
+            scores[i, j] = bev_iou(t_box, p_box)
+    pairs = match(scores, iou_threshold)
+    tp = len(pairs)
+    fp = n_pred - tp
+    fn = n_truth - tp
+    precision = float(tp / n_pred) if n_pred > 0 else 0.0
+    recall = float(tp / n_truth) if n_truth > 0 else 0.0
+    mean_iou = float(np.mean([scores[i, j] for i, j in pairs])) if tp > 0 else 0.0
+    return {
+        "tp": int(tp),
+        "fp": int(fp),
+        "fn": int(fn),
+        "precision": precision,
+        "recall": recall,
+        "mean_iou": mean_iou,
+    }
 
 
 def detect(points, seed=0, threshold=0.15, eps=0.6, min_points=5, max_range=40.0, ground="ransac"):
